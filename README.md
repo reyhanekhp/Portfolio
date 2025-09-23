@@ -1,6 +1,4 @@
-# Portfolio
-
-Customer Segmentation & KPI Rollup (SQL)
+# Customer Segmentation & KPI Rollup (SQL)
 
 This repo contains a T‑SQL workflow that classifies users into behavioral segments over rolling time windows (30 / 90 / 91+ days) and produces daily KPI rollups (GMV, orders, organic orders, costs). It’s designed to be easy to read, runnable on a small demo dataset, and extensible for production.
 
