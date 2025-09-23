@@ -1,124 +1,116 @@
 # Customer Segmentation & KPI Rollup (SQL)
 
-This repo contains a T‑SQL workflow that classifies users into behavioral segments over rolling time windows (30 / 90 / 91+ days) and produces daily KPI rollups (GMV, orders, organic orders, costs). It’s designed to be easy to read, runnable on a small demo dataset, and extensible for production.
+This project classifies users into behavioral **segments** over rolling windows (30 / 90 / 91+ days) and produces **daily KPI rollups** (GMV, orders, organic orders, and cost breakdowns). It’s written in T‑SQL and ships with runnable sample data.
 
-What it does
+---
 
-Builds user segments based on recent ordering activity:
+## ✨ Features
 
-New Customer — first order in last 30 days
+- **Behavioral Segments**
+  - `New Customer` — first order in last 30 days  
+  - `Engaged` — 1 repeat order in last 30 days  
+  - `Loyal` — 2–3 repeat orders in last 30 days  
+  - `Champion` — ≥4 repeat orders in last 30 days  
+  - `Lapsed` — activity 31–90 days ago (and >1 lifetime order)  
+  - `Churned` — only historical activity 91+ days ago (and >1 lifetime order)  
+  - `In-Active NC` — only one lifetime order outside recent windows
+- **Overview buckets**: `Active` vs `In-Active`
+- **KPI rollups** by `dateid × segment × overview_segment`:
+  - `gmv`, `orders`, `organic_orders`, `total_cost`, `marketing_cost`, `voucher_cost`, `jetmart_promotion_cost`
 
-Engaged — 1 repeat order in last 30 days
+---
 
-Loyal — 2–3 repeat orders in last 30 days
+## 📁 Files
 
-Champion — ≥4 repeat orders in last 30 days
+- `sample_data.sql` – creates demo tables and inserts sample rows.
+- `segmentation.sql` – core logic (temp tables, windows, unions, daily rollup).
+- *(Optional)* `dbo.BuildUserSegments.sql` – stored‑procedure version with parameters.
 
-Lapsed — orders in 31–90 days ago (and >1 lifetime order)
+---
 
-Churned — only historical orders 91+ days ago (and >1 lifetime order)
+## 🗃️ Minimal Data Model
 
-In-Active NC — only one lifetime order outside the recent windows
+**Jet** (orders or order‑level facts)
+- `user_id INT`, `order_id INT`, `o_CreatedDateId INT (yyyymmdd)`, `OrderRN INT` (1 = first order), `DigiStatus INT` (e.g., 70 = completed),
+  `GMV FLOAT`, `discount FLOAT`, `voucher_discount FLOAT`, `voucher_code_id INT` (−1 = organic), `businestypeid INT`.
 
-Maps segments → overview buckets: Active vs In-Active.
+**JetUnitedSales** (for lifetime counts)
+- Same keys as `Jet` are sufficient; used to compute lifetime orders up to a given day.
 
-Aggregates KPIs by dateid × segment × overview_segment: GMV, orders, organic_orders, total_cost, marketing_cost, voucher_cost, jetmart_promotion_cost.
+**vwDateAll** *(optional)*
+- Calendar helper if you want month/week rollups.
 
-Files
+---
 
-sample_data.sql — creates minimal demo tables (Jet, JetUnitedSales, optional vwDateAll) and inserts sample rows.
+## 🚀 Quick Start
 
-segmentation.sql — the core logic (temp tables, windows, unions, daily rollup).
-Optional: you can use the provided stored‑procedure skeleton if you prefer a parameterized version.
+> Assumes SQL Server or a T‑SQL‑compatible engine.
 
-If you used the stored‑procedure version from the chat, save it as dbo.BuildUserSegments.sql.
+1) **Create sample data**
 
-Data model (minimal)
+```sql
+-- sample_data.sql
+DROP TABLE IF EXISTS Jet;
+CREATE TABLE Jet (
+    user_id INT,
+    order_id INT,
+    o_CreatedDateId INT,
+    OrderRN INT,
+    DigiStatus INT,
+    GMV FLOAT,
+    discount FLOAT,
+    voucher_discount FLOAT,
+    voucher_code_id INT,
+    businestypeid INT
+);
 
-Jet (orders / line items):
+INSERT INTO Jet VALUES
+-- User 1: 1 order in past 30 days → New Customer
+(1, 101, 20220815, 1, 70, 100, 10, 5, -1, 1),
 
-user_id, order_id, o_CreatedDateId (INT yyyymmdd), OrderRN (1 = first order), DigiStatus (70 = completed),
-GMV, discount, voucher_discount, voucher_code_id (−1 = organic), businestypeid.
+-- User 2: 2 orders in past 30 days → Loyal
+(2, 201, 20220810, 2, 70, 120, 15, 10, 10, 2),
+(2, 202, 20220812, 2, 70, 130, 20, 10, 20, 2),
 
-JetUnitedSales (for lifetime counts):
+-- User 3: 1 order in 31–90 days ago → Lapsed
+(3, 301, 20220710, 2, 70, 200, 25, 10, 5, 2),
 
-same keys as Jet (subset is fine), used to compute lifetime orders up to a given day.
+-- User 4: 1 order 91+ days ago → Churned
+(4, 401, 20220601, 2, 70, 150, 15, 5, 5, 2),
 
-vwDateAll (optional): calendar helper if you want monthly rollups.
+-- User 5: 4 orders in 30 days → Champion
+(5, 501, 20220805, 2, 70, 110, 10, 2, -1, 1),
+(5, 502, 20220806, 2, 70, 120, 5, 2, -1, 1),
+(5, 503, 20220807, 2, 70, 130, 10, 5, -1, 1),
+(5, 504, 20220808, 2, 70, 140, 15, 6, -1, 1),
 
-How to run (quick start)
+-- User 6: a recent repeat order (not NC)
+(6, 601, 20220813, 2, 70, 105, 7, 3, -1, 1);
 
-Create sample data
+DROP TABLE IF EXISTS JetUnitedSales;
+CREATE TABLE JetUnitedSales (
+    user_id INT,
+    order_id INT,
+    o_CreatedDateId INT,
+    DigiStatus INT
+);
 
--- Run first
-:r sample_data.sql
+INSERT INTO JetUnitedSales
+SELECT user_id, order_id, o_CreatedDateId, DigiStatus FROM Jet;
 
+-- Optional calendar (if you need monthly rollups)
+DROP TABLE IF EXISTS vwDateAll;
+CREATE TABLE vwDateAll (
+    DateId INT,
+    PersianDate VARCHAR(10),
+    PersianYear INT,
+    PersianMonthYear VARCHAR(10),
+    PersianMonthNumber INT,
+    PersianWeekNumberOfYear INT
+);
 
-Set the as‑of date (matches the sample)
-
-DECLARE @ddd DATETIME = CAST('20220823' AS DATETIME);
-
-
-Run the segmentation script
-
--- temp-table version
-:r segmentation.sql
-
--- or, if using the stored procedure version:
-EXEC dbo.BuildUserSegments @as_of_date = '2022-08-23', @days_back = 0;
-
-
-See the results
-
-SELECT * FROM #seg ORDER BY dateid, overview_segment, segment;
-
-
-Expected columns:
-
-dateid | segment | overview_segment | gmv | orders | organic_orders | total_cost | marketing_cost | voucher_cost | jetmart_promotion_cost
-
-Key logic & windows
-
-30‑day window (D−31 to D−2):
-
-OrderRN = 1 ⇒ New Customer
-
-OrderRN <> 1 ⇒ bucket by number of repeat orders:
-
-Engaged (1), Loyal (2–3), Champion (≥4)
-
-90‑day window (D−91 to D−32): users not seen in 30‑day sets
-
-lifetime_orders = 1 ⇒ In-Active NC
-
-lifetime_orders > 1 ⇒ Lapsed
-
-Before 90 days (<= D−92): users not seen in 30/90 sets
-
-lifetime_orders = 1 ⇒ In-Active NC
-
-lifetime_orders > 1 ⇒ Churned
-
-Overview mapping
-
-Active: Champion, Loyal, Engaged, New Customer, and users with no segment but activity that day
-
-In-Active: Lapsed, Churned, In-Active NC
-
-KPIs
-
-Computed per dateid × user_id, then rolled up:
-
-GMV: SUM(GMV)
-
-Orders: distinct order_id
-
-Organic orders: distinct order_id where voucher_code_id = -1
-
-Total cost: SUM(discount)
-
-Marketing cost: SUM(CASE WHEN businestypeid <> 1 THEN voucher_discount ELSE discount END)
-
-Voucher cost: SUM(voucher_discount)
-
-JetMart promo cost: marketing_cost - voucher_cost
+INSERT INTO vwDateAll VALUES
+(20220805, '1401/05/14', 1401, '1401/05', 5, 32),
+(20220810, '1401/05/19', 1401, '1401/05', 5, 32),
+(20220815, '1401/05/24', 1401, '1401/05', 5, 33),
+(20220823, '1401/06/01', 1401, '1401/06', 6, 34);
